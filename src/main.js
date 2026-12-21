@@ -1121,178 +1121,152 @@ function togglePlayback() {
 
 function resizeScope() {
   const canvas = dom.scopeCanvas;
-  if (!canvas) return;
   const rect = canvas.getBoundingClientRect();
   if (rect.width < 2 || rect.height < 2) return;
   const dpr = Math.min(window.devicePixelRatio || 1, 2);
-  const w = Math.round(rect.width * dpr);
-  const h = Math.round(rect.height * dpr);
-  if (canvas.width !== w || canvas.height !== h) {
-    canvas.width = w;
-    canvas.height = h;
-  }
-  scopeView.w = rect.width;
-  scopeView.h = rect.height;
+  const w = Math.round(rect.width);
+  const h = Math.round(rect.height);
+  if (scopeView.w === w && scopeView.h === h && scopeView.dpr === dpr && scopeView.g) return;
+  scopeView.w = w;
+  scopeView.h = h;
   scopeView.dpr = dpr;
+  canvas.width = Math.round(w * dpr);
+  canvas.height = Math.round(h * dpr);
   scopeView.g = canvas.getContext('2d');
+  scopeView.g.setTransform(dpr, 0, 0, dpr, 0, 0);
+  if (live.playing) drawScopeLive();
+  else drawScopeIdle();
+}
+
+function drawScopeGrid(g, w, h) {
+  g.fillStyle = 'rgba(251, 243, 236, 0.08)';
+  for (const ratio of [0.25, 0.5, 0.75]) {
+    const x = Math.round(w * ratio);
+    for (let y = 3; y < h - 3; y += 6) g.fillRect(x, y, 1, 2);
+  }
+  const mid = Math.round(h / 2);
+  for (let x = 4; x < w - 4; x += 8) g.fillRect(x, mid, 2, 1);
 }
 
 function drawScopeIdle() {
-  resizeScope();
   const g = scopeView.g;
   if (!g) return;
-  const { w, h, dpr } = scopeView;
-  g.setTransform(dpr, 0, 0, dpr, 0, 0);
+  const { w, h } = scopeView;
   g.clearRect(0, 0, w, h);
-  g.strokeStyle = 'rgba(57, 255, 136, 0.4)';
-  g.lineWidth = 1.4;
-  g.beginPath();
-  g.moveTo(0, h / 2);
-  g.lineTo(w, h / 2);
-  g.stroke();
+  drawScopeGrid(g, w, h);
+  // Rovná linka „klidu“ – přerušovaná, v barvě uhlí.
+  g.fillStyle = 'rgba(251, 243, 236, 0.24)';
+  const mid = Math.round(h / 2);
+  for (let x = Math.round(w / 2) % 6; x < w; x += 6) {
+    if (x > 3 && x < w - 6) g.fillRect(x, mid - 1, 3, 2);
+  }
 }
 
-const scopeColor = { r: 57, g: 255, b: 136 };
-
 function drawScopeLive() {
-  resizeScope();
   const g = scopeView.g;
   const graph = live.graph;
-  if (!g || !graph) return;
+  if (!g || !graph?.analyser) return;
   const analyser = graph.analyser;
-  const { w, h, dpr } = scopeView;
-
   if (!scopeView.data || scopeView.data.length !== analyser.fftSize) {
     scopeView.data = new Uint8Array(analyser.fftSize);
   }
-  const data = scopeView.data;
-  analyser.getByteTimeDomainData(data);
+  analyser.getByteTimeDomainData(scopeView.data);
 
-  g.setTransform(dpr, 0, 0, dpr, 0, 0);
+  const { w, h, data } = scopeView;
   g.clearRect(0, 0, w, h);
+  drawScopeGrid(g, w, h);
 
-  // vodorovné linky mřížky
-  g.strokeStyle = 'rgba(57, 255, 136, 0.08)';
-  g.lineWidth = 1;
-  g.beginPath();
-  for (let i = 1; i < 4; i += 1) {
-    const y = Math.round((h / 4) * i) + 0.5;
-    g.moveTo(0, y);
-    g.lineTo(w, y);
+  const mid = Math.round(h / 2);
+  const scale = (h / 2 - 5) * 1.7;
+  const stride = 3;
+  g.fillStyle = '#FF6A6E';
+  for (let x = 0; x < w; x += stride) {
+    const index = Math.min(data.length - 1, Math.floor((x / Math.max(1, w - 1)) * (data.length - 1)));
+    const value = Math.max(-1, Math.min(1, ((data[index] - 128) / 128) * 1.7));
+    let y = mid + value * scale;
+    y = Math.round(y / 2) * 2;
+    y = Math.max(3, Math.min(h - 5, y));
+    g.fillRect(x, y - 1, stride, 3);
   }
-  g.stroke();
-
-  // Detekce ticha – když je signál plochý, kreslíme tlumenou linku.
-  let peak = 0;
-  for (let i = 0; i < data.length; i += 1) {
-    const dev = Math.abs(data[i] - 128);
-    if (dev > peak) peak = dev;
-  }
-
-  g.lineWidth = 1.7;
-  g.lineJoin = 'round';
-  if (peak < 2) {
-    g.strokeStyle = 'rgba(57, 255, 136, 0.35)';
-    g.beginPath();
-    g.moveTo(0, h / 2);
-    g.lineTo(w, h / 2);
-    g.stroke();
-    return;
-  }
-
-  g.strokeStyle = `rgba(${scopeColor.r}, ${scopeColor.g}, ${scopeColor.b}, 0.95)`;
-  g.shadowColor = 'rgba(57, 255, 136, 0.75)';
-  g.shadowBlur = 7;
-  g.beginPath();
-  const step = data.length / w;
-  for (let x = 0; x < w; x += 1) {
-    const idx = Math.min(data.length - 1, Math.floor(x * step));
-    const v = (data[idx] - 128) / 128; // -1..1
-    const y = h / 2 + v * (h / 2 - 3);
-    if (x === 0) g.moveTo(x, y);
-    else g.lineTo(x, y);
-  }
-  g.stroke();
-  g.shadowBlur = 0;
 }
 
 /* ------------------------------------------------------------------ */
-/*  Stahování souborů, JSON export/import, WAV                         */
+/*  Stahování a export/import                                          */
 /* ------------------------------------------------------------------ */
 
 function downloadBlob(blob, filename) {
   const url = URL.createObjectURL(blob);
-  const a = document.createElement('a');
-  a.href = url;
-  a.download = filename;
-  a.rel = 'noopener';
-  document.body.append(a);
-  a.click();
-  a.remove();
-  window.setTimeout(() => URL.revokeObjectURL(url), 1500);
-}
-
-function exportFileName(extension) {
-  const slug = slugify(state.pattern.name || 'tiny-synth');
-  return `tiny-synth-${slug}.${extension}`;
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = filename;
+  link.rel = 'noopener';
+  link.style.display = 'none';
+  document.body.append(link);
+  link.click();
+  link.remove();
+  window.setTimeout(() => URL.revokeObjectURL(url), 1800);
 }
 
 function handleExportJson() {
-  try {
-    const snapshot = patternSnapshot();
-    const blob = new Blob([`${JSON.stringify(snapshot, null, 2)}\n`], { type: 'application/json' });
-    downloadBlob(blob, exportFileName('json'));
-    showToast('Pattern je stáhnutý jako JSON.', 'ok');
-  } catch {
-    showToast('Export JSON se nepovedl.', 'error');
-  }
+  const snapshot = patternSnapshot();
+  const text = `${JSON.stringify(snapshot, null, 2)}\n`;
+  downloadBlob(new Blob([text], { type: 'application/json' }), `tiny-synth-${slugify(snapshot.name)}.json`);
+  showToast('JSON patternu je stažený.', 'ok');
 }
 
-function handleImportFile(file) {
+async function handleImportFile(file) {
   if (!file) return;
   if (file.size > 1024 * 1024) {
-    showToast('Soubor je moc velký (limit je 1 MB).', 'error');
+    showToast('Soubor je na pattern moc velký (maximum je 1 MB).', 'error');
     return;
   }
-  const reader = new FileReader();
-  reader.onerror = () => showToast('Soubor se nepodařilo přečíst.', 'error');
-  reader.onload = () => {
+  try {
+    const text = await file.text();
+    let raw;
     try {
-      const parsed = JSON.parse(String(reader.result || ''));
-      const clean = sanitizePattern(parsed, { nameFallback: file.name.replace(/\.json$/i, '') || 'Importovaný pattern' });
-      const presetIndex = findPresetIndex(clean);
-      const name = typeof parsed?.name === 'string' && parsed.name.trim() ? clean.name : 'Importovaný pattern';
-      clean.name = name;
-      applyPattern(clean, { activePreset: presetIndex >= 0 ? presetIndex : null, scrollTabs: true });
-      if (presetIndex >= 0) clean.name = PRESETS[presetIndex].name;
-      updatePresetUI();
-      showToast(presetIndex >= 0 ? `Načteno: ${PRESETS[presetIndex].name}` : 'Importovaný pattern je načtený.', 'ok');
+      raw = JSON.parse(text);
     } catch {
-      showToast('Tohle není platný JSON pattern z Tiny Synth.', 'error');
+      throw new Error('soubor není platný JSON.');
     }
-  };
-  reader.readAsText(file);
+    const fallbackName = file.name.replace(/\.json$/i, '').trim().slice(0, 40) || 'Importovaný pattern';
+    const clean = sanitizePattern(raw, { nameFallback: fallbackName });
+    const presetIndex = findPresetIndex(clean);
+    if (presetIndex >= 0) clean.name = PRESETS[presetIndex].name;
+    applyPattern(clean, { activePreset: presetIndex >= 0 ? presetIndex : null, scrollTabs: presetIndex >= 0 });
+    showToast(`Importováno: ${clean.name}`, 'ok');
+  } catch (error) {
+    console.error('Import JSON selhal:', error);
+    showToast(`Import selhal: ${error.message || 'neplatný soubor.'}`, 'error');
+  }
 }
 
 async function handleWavExport() {
   if (wavBusy) return;
   wavBusy = true;
-  const original = dom.wavLabel.textContent;
-  dom.wavLabel.textContent = 'RENDERUJI…';
+  const originalLabel = dom.wavLabel.textContent;
   dom.btnWav.disabled = true;
+  dom.btnWav.classList.add('is-busy');
+  dom.wavLabel.textContent = 'Render…';
+
   try {
-    const blob = await renderPatternToWav(patternSnapshot(), { onProgress: (p) => {
-      dom.wavLabel.textContent = `RENDERUJI ${Math.round(p * 100)} %`;
-    } });
-    downloadBlob(blob, exportFileName('wav'));
-    showToast(`WAV je stáhnutý (${(blob.size / 1024 / 1024).toFixed(2)} MB, 20 s).`, 'ok');
+    // Opsaný stav – uživatel může během renderu dál klikat a měnit pattern.
+    const snapshot = patternSnapshot();
+    const audition = { mute: new Set(state.mute), solo: new Set(state.solo) };
+    const volume = state.volume;
+    // Necháme prohlížeč překreslit label „Render…“, než začne výpočet.
+    await new Promise((resolve) => window.setTimeout(resolve, 40));
+    const { blob, duration, sampleRate } = await renderPatternToWav(snapshot, audition, volume);
+    downloadBlob(blob, `tiny-synth-${slugify(snapshot.name)}-${snapshot.bpm}bpm.wav`);
+    const seconds = duration.toFixed(1).replace('.', ',');
+    showToast(`WAV je stažený · ${seconds} s · ${(sampleRate / 1000).toFixed(1).replace('.', ',')} kHz stereo`, 'ok');
   } catch (error) {
-    console.error('Tiny Synth WAV chyba:', error);
-    showToast('WAV se nepodařilo vyrenderovat.', 'error');
+    console.error('Render WAV selhal:', error);
+    showToast(`WAV se nepodařilo vyrenderovat: ${error.message || 'zkus to prosím znovu.'}`, 'error');
   } finally {
     wavBusy = false;
     dom.btnWav.disabled = false;
-    dom.wavLabel.textContent = original;
+    dom.btnWav.classList.remove('is-busy');
+    dom.wavLabel.textContent = originalLabel;
   }
 }
 
@@ -1300,71 +1274,65 @@ async function handleWavExport() {
 /*  Lokální banka (localStorage)                                       */
 /* ------------------------------------------------------------------ */
 
-function persistBank() {
-  return writeJson(STORAGE_BANK, state.bank);
+function persistBank(backup = null) {
+  if (writeJson(STORAGE_BANK, state.bank)) return true;
+  if (backup) state.bank = backup;
+  return false;
 }
 
-function formatSavedAt(iso) {
-  const date = iso ? new Date(iso) : null;
-  if (!date || Number.isNaN(date.getTime())) return '';
-  try {
-    return new Intl.DateTimeFormat('cs-CZ', { dateStyle: 'medium', timeStyle: 'short' }).format(date);
-  } catch {
-    return date.toLocaleString();
-  }
-}
-
-function updateBankHint() {
-  dom.bankCount.textContent = `${state.bank.length} / ${MAX_BANK_ITEMS}`;
-  dom.bankEmpty.hidden = state.bank.length > 0;
-}
-
-function renderBank() {
+function renderBankList() {
   dom.bankList.replaceChildren();
+  dom.bankCount.textContent = String(state.bank.length);
+  dom.bankEmpty.hidden = state.bank.length > 0;
+
   for (const entry of state.bank) {
-    const li = el('li', 'bank-item');
-    li.dataset.id = entry.id;
+    const item = el('li', 'bank-item');
+    item.dataset.id = entry.id;
 
-    const info = el('div', 'bank-info');
-    const name = el('span', 'bank-name', entry.name);
-    name.title = entry.name;
-    const meta = el('span', 'bank-meta', `${countActive(entry.pattern)} aktivních kroků · ${entry.pattern.bpm} BPM`);
-    const saved = formatSavedAt(entry.savedAt);
-    info.append(name, meta);
-    if (saved) info.append(el('span', 'bank-meta', `Uloženo: ${saved}`));
+    const main = el('div', 'bank-item-main');
+    main.append(el('strong', 'bank-item-name', entry.name));
+    const p = entry.pattern;
+    main.append(
+      el('span', 'bank-item-meta', `BPM ${p.bpm} · swing ${p.swing} % · ${countActive(p)} aktivních kroků`),
+    );
 
-    const actions = el('div', 'bank-actions');
-    const loadBtn = el('button', 'bank-btn is-primary', 'Načíst');
+    const actions = el('div', 'bank-item-actions');
+    const loadBtn = el('button', 'btn btn-small bank-load', 'Načíst');
     loadBtn.type = 'button';
-    loadBtn.dataset.action = 'load';
-    loadBtn.dataset.id = entry.id;
-    loadBtn.setAttribute('aria-label', `Načíst ${entry.name}`);
-    const renameBtn = el('button', 'bank-btn', 'Přejmenovat');
-    renameBtn.type = 'button';
-    renameBtn.dataset.action = 'rename';
-    renameBtn.dataset.id = entry.id;
-    renameBtn.setAttribute('aria-label', `Přejmenovat ${entry.name}`);
-    const delBtn = el('button', 'bank-btn is-danger', 'Smazat');
-    delBtn.type = 'button';
-    delBtn.dataset.action = 'delete';
-    delBtn.dataset.id = entry.id;
-    delBtn.setAttribute('aria-label', `Smazat ${entry.name}`);
-    actions.append(loadBtn, renameBtn, delBtn);
+    loadBtn.dataset.bankLoad = entry.id;
+    loadBtn.setAttribute('aria-label', `Načíst pattern ${entry.name}`);
+    const deleteBtn = el('button', 'btn btn-small btn-danger', 'Smazat');
+    deleteBtn.type = 'button';
+    deleteBtn.dataset.bankDelete = entry.id;
+    deleteBtn.setAttribute('aria-label', `Smazat pattern ${entry.name}`);
+    actions.append(loadBtn, deleteBtn);
 
-    li.append(info, actions);
-    dom.bankList.append(li);
+    item.append(main, actions);
+    dom.bankList.append(item);
   }
-  updateBankHint();
 }
 
-function openBank() {
+function openBank(mode = 'save') {
   if (dom.bankDialog.open) return;
   setBankStatus('');
-  dom.saveName.value = '';
-  renderBank();
+  renderBankList();
+
   if (typeof dom.bankDialog.showModal === 'function') dom.bankDialog.showModal();
   else dom.bankDialog.setAttribute('open', '');
-  window.setTimeout(() => dom.saveName.focus(), 30);
+
+  dom.saveName.value = state.pattern.name || '';
+  window.setTimeout(() => {
+    if (mode === 'load') {
+      const firstLoad = dom.bankList.querySelector('[data-bank-load]');
+      if (firstLoad) {
+        firstLoad.focus();
+        return;
+      }
+      dom.saveName.focus();
+    }
+    dom.saveName.focus();
+    dom.saveName.select();
+  }, 30);
 }
 
 function closeBank() {
@@ -1372,101 +1340,75 @@ function closeBank() {
   else dom.bankDialog.removeAttribute('open');
 }
 
-function normalizeBankName(raw, fallback) {
-  const text = String(raw ?? '').replace(/\s+/g, ' ').trim().slice(0, 40);
-  return { text, fallback };
-}
-
-function uniqueBankName(base) {
-  const taken = new Set(state.bank.map((entry) => entry.name.toLowerCase()));
-  if (!taken.has(base.toLowerCase())) return base;
-  let n = 2;
-  while (taken.has(`${base} (${n})`.toLowerCase())) n += 1;
-  return `${base} (${n})`;
-}
-
-function handleSaveSubmit(event) {
+function onSaveFormSubmit(event) {
   event.preventDefault();
-  if (state.bank.length >= MAX_BANK_ITEMS) {
-    setBankStatus(`Banka je plná (${MAX_BANK_ITEMS} položek). Nejdřív něco smaž.`, true);
+  const name = dom.saveName.value.replace(/\s+/g, ' ').trim().slice(0, 40);
+  if (!name) {
+    setBankStatus('Zadej prosím název patternu.', true);
+    dom.saveName.focus();
     return;
   }
-  const raw = dom.saveName.value;
-  const base = raw.replace(/\s+/g, ' ').trim().slice(0, 40) || state.pattern.name || 'Vlastní pattern';
-  // Pattern uložíme jako kopii, aby pozdější úpravy v gridu banku neměnily.
+
   const snapshot = patternSnapshot();
-  snapshot.name = base;
+  snapshot.name = name;
+  const existingIndex = state.bank.findIndex((item) => item.name.toLowerCase() === name.toLowerCase());
+  const backup = [...state.bank];
   const entry = {
-    id: makeId(),
-    name: uniqueBankName(base),
+    id: existingIndex >= 0 ? state.bank[existingIndex].id : makeId(),
+    name,
     savedAt: new Date().toISOString(),
     pattern: snapshot,
   };
-  const previous = state.bank;
-  state.bank = [entry, ...state.bank].slice(0, MAX_BANK_ITEMS);
-  if (!persistBank()) {
-    state.bank = previous;
-    setBankStatus('Nepodařilo se uložit do úložiště prohlížeče. Zkontroluj privátní režim nebo volné místo.', true);
+
+  const nextBank = [...state.bank];
+  if (existingIndex >= 0) nextBank.splice(existingIndex, 1);
+  nextBank.unshift(entry);
+  if (nextBank.length > MAX_BANK_ITEMS) nextBank.length = MAX_BANK_ITEMS;
+  state.bank = nextBank;
+
+  if (!persistBank(backup)) {
+    setBankStatus('Uložení se nepovedlo. Prohlížeč nepovolil localStorage (privátní režim nebo plné úložiště).', true);
     return;
   }
-  dom.saveName.value = '';
-  renderBank();
-  setBankStatus(`Uloženo: ${entry.name}`);
+
+  renderBankList();
+  setBankStatus(existingIndex >= 0 ? `Přepsáno v bance: „${name}“` : `Uloženo do banky: „${name}“`);
 }
 
-function handleBankClick(event) {
-  const btn = event.target.closest?.('button[data-action]');
-  if (!btn) return;
-  const id = btn.dataset.id;
-  const index = state.bank.findIndex((entry) => entry.id === id);
-  if (index < 0) return;
-  const entry = state.bank[index];
-
-  if (btn.dataset.action === 'load') {
-    const clean = sanitizePattern(entry.pattern, { nameFallback: entry.name });
+function loadBankEntry(entry) {
+  const clean = sanitizePattern(entry.pattern, { nameFallback: entry.name });
+  const presetIndex = findPresetIndex(clean);
+  if (presetIndex >= 0) {
+    clean.name = PRESETS[presetIndex].name;
+    applyPattern(clean, { activePreset: presetIndex, scrollTabs: true });
+  } else {
     clean.name = entry.name;
-    const presetIndex = findPresetIndex(clean);
-    applyPattern(clean, { activePreset: presetIndex >= 0 ? presetIndex : null });
-    closeBank();
-    if (presetIndex >= 0) {
-      showToast(`Načteno: ${entry.name} (předvolba ${String(presetIndex + 1).padStart(2, '0')})`, 'ok');
-    } else {
-      showToast(`Načteno: ${entry.name}`, 'ok');
-    }
+    applyPattern(clean, { activePreset: null });
+  }
+  closeBank();
+  showToast(`Načteno z banky: ${clean.name}`, 'ok');
+}
+
+function onBankListClick(event) {
+  const loadBtn = event.target.closest?.('[data-bank-load]');
+  if (loadBtn) {
+    const entry = state.bank.find((item) => item.id === loadBtn.dataset.bankLoad);
+    if (entry) loadBankEntry(entry);
     return;
   }
 
-  if (btn.dataset.action === 'rename') {
-    const next = window.prompt('Nový název patternu:', entry.name);
-    if (next === null) return;
-    const text = next.replace(/\s+/g, ' ').trim().slice(0, 40);
-    if (!text) {
-      setBankStatus('Název nesmí být prázdný.', true);
+  const deleteBtn = event.target.closest?.('[data-bank-delete]');
+  if (deleteBtn) {
+    const index = state.bank.findIndex((item) => item.id === deleteBtn.dataset.bankDelete);
+    if (index < 0) return;
+    const backup = [...state.bank];
+    const [removed] = state.bank.splice(index, 1);
+    if (!persistBank(backup)) {
+      setBankStatus('Smazání se nepovedlo. Prohlížeč nepovolil localStorage.', true);
       return;
     }
-    const previous = state.bank;
-    state.bank = state.bank.map((item) => (item.id === id ? { ...item, name: uniqueBankName(text), pattern: { ...item.pattern, name: uniqueBankName(text) } } : item));
-    if (!persistBank()) {
-      state.bank = previous;
-      setBankStatus('Přejmenování se nepodařilo uložit.', true);
-      return;
-    }
-    renderBank();
-    setBankStatus(`Přejmenováno na: ${state.bank[index].name}`);
-    return;
-  }
-
-  if (btn.dataset.action === 'delete') {
-    if (!window.confirm(`Smazat „${entry.name}“ z banky?`)) return;
-    const previous = state.bank;
-    state.bank = state.bank.filter((item) => item.id !== id);
-    if (!persistBank()) {
-      state.bank = previous;
-      setBankStatus('Smazání se nepodařilo uložit.', true);
-      return;
-    }
-    renderBank();
-    setBankStatus(`Smazáno: ${entry.name}`);
+    renderBankList();
+    setBankStatus(`Smazáno z banky: „${removed.name}“`);
   }
 }
 
@@ -1475,209 +1417,175 @@ function handleBankClick(event) {
 /* ------------------------------------------------------------------ */
 
 function isTypingTarget(target) {
-  if (!target || !(target instanceof HTMLElement)) return false;
+  if (!(target instanceof Element)) return false;
+  if (target.isContentEditable) return true;
   const tag = target.tagName;
-  return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || target.isContentEditable;
+  if (tag === 'TEXTAREA' || tag === 'SELECT') return true;
+  if (tag === 'INPUT') {
+    const type = (target.getAttribute('type') || 'text').toLowerCase();
+    return !['range', 'checkbox', 'radio', 'button', 'submit', 'reset'].includes(type);
+  }
+  return false;
 }
 
 function onKeyDown(event) {
-  if (event.defaultPrevented || event.ctrlKey || event.metaKey || event.altKey) return;
-
-  const typing = isTypingTarget(event.target);
-  const inDialog = Boolean(dom.bankDialog.open || dom.libraryDialog.open);
-
-  if (event.code === 'Escape') {
-    if (dom.libraryDialog.open) {
+  // V otevřeném dialogu má přednost formulář a nativní Escape.
+  if (dom.bankDialog.open) return;
+  if (dom.libraryDialog.open) {
+    if (event.code === 'Space' || event.key === ' ') {
+      const target = event.target;
+      // Na tlačítkách a v poli hledání necháme nativní chování (klik / mezera v textu).
+      if (isTypingTarget(target) || (target instanceof Element && target.closest('button, a'))) return;
       event.preventDefault();
-      resetLibrarySearch();
-      closeLibrary();
-      return;
+      if (!event.repeat) togglePlayback();
     }
-    if (dom.bankDialog.open) {
-      event.preventDefault();
-      closeBank();
-      return;
-    }
-    if (dragPaint) {
-      dragPaint = null;
-      return;
-    }
+    return;
   }
+  if (event.ctrlKey || event.metaKey || event.altKey) return;
+  if (isTypingTarget(event.target)) return;
 
-  // V dialogu knihovny funguje mezerník na zaostřené předvolbě a šipky pro pohyb v seznamu.
-  if (dom.libraryDialog.open) return;
-
-  if (event.code === 'Space') {
-    if (typing) return;
-    const target = event.target;
-    // Mezerník na zaostřené buňce mřížky přepíná krok, jinde spouští/zastavuje přehrávání.
-    if (target instanceof HTMLElement && target.classList.contains('cell')) return;
-    if (target instanceof HTMLElement && target.tagName === 'BUTTON') return;
+  if (event.code === 'Space' || event.key === ' ') {
     event.preventDefault();
-    togglePlayback();
+    if (!event.repeat) togglePlayback();
     return;
   }
 
-  if (typing || inDialog) return;
-
-  if (event.key === '?' || event.code === 'Slash') {
+  const match = PRESET_NUMBERS.exec(event.code);
+  if (match) {
     event.preventDefault();
-    openLibrary();
-    return;
-  }
-
-  const presetMatch = PRESET_NUMBERS.exec(event.code);
-  if (presetMatch) {
-    const index = Number(presetMatch[1]) - 1;
-    if (index < CLASSIC_COUNT) {
-      event.preventDefault();
-      loadPreset(index, { announce: true });
-    }
+    if (!event.repeat) loadPreset(Number(match[1]) - 1, { announce: true });
   }
 }
 
 /* ------------------------------------------------------------------ */
-/*  Události a inicializace                                            */
+/*  Události                                                           */
 /* ------------------------------------------------------------------ */
 
 function bindEvents() {
+  // Hlavní akce
+  dom.btnPlay.addEventListener('click', () => {
+    if (!live.playing) startPlayback();
+  });
+  dom.btnStop.addEventListener('click', stopPlayback);
+  dom.btnRandom.addEventListener('click', generateRandom);
+  dom.btnSave.addEventListener('click', () => openBank('save'));
+  dom.btnLoad.addEventListener('click', () => openBank('load'));
+  dom.btnExportJson.addEventListener('click', handleExportJson);
+  dom.btnImportJson.addEventListener('click', () => {
+    dom.fileImport.value = '';
+    dom.fileImport.click();
+  });
+  dom.fileImport.addEventListener('change', () => {
+    const file = dom.fileImport.files?.[0];
+    handleImportFile(file).finally(() => {
+      dom.fileImport.value = '';
+    });
+  });
+  dom.btnWav.addEventListener('click', handleWavExport);
+
   // Předvolby
   dom.presetTabs.addEventListener('click', (event) => {
     const btn = event.target.closest?.('.preset-tab');
     if (!btn) return;
-    loadPreset(Number(btn.dataset.preset));
+    loadPreset(Number(btn.dataset.preset), { announce: true });
   });
 
-  // Mřížka
-  dom.trackRows.addEventListener('pointerdown', onCellPointerDown);
-  dom.trackRows.addEventListener('click', onTrackRowsClick);
-  window.addEventListener('pointermove', onPointerMove);
-  window.addEventListener('pointerup', onPointerEnd);
-  window.addEventListener('pointercancel', onPointerEnd);
-  // Kolečko myši při tažení nesmí odstartovat paint útěk mimo mřížku.
-  window.addEventListener('blur', () => { dragPaint = null; });
-
-  // Transport
-  dom.btnPlay.addEventListener('click', togglePlayback);
-  dom.btnStop.addEventListener('click', stopPlayback);
-
-  dom.bpmRange.addEventListener('input', () => setBpm(dom.bpmRange.value));
-  dom.bpmInput.addEventListener('input', onBpmInput);
-  dom.bpmInput.addEventListener('change', commitBpmInput);
-  dom.bpmInput.addEventListener('blur', commitBpmInput);
-  dom.bpmInput.addEventListener('keydown', (event) => {
-    if (event.key === 'Enter') {
-      event.preventDefault();
-      commitBpmInput();
-    }
-  });
-  dom.bpmDown.addEventListener('click', () => nudgeBpm(-1));
-  dom.bpmUp.addEventListener('click', () => nudgeBpm(1));
-  dom.swingRange.addEventListener('input', onSwingInput);
-  dom.volumeRange.addEventListener('input', onVolumeInput);
-
-  // Akce
-  dom.btnRandom.addEventListener('click', generateRandom);
-  dom.btnSave.addEventListener('click', openBank);
-  dom.btnLoad.addEventListener('click', openBank);
-  dom.btnExportJson.addEventListener('click', handleExportJson);
-  dom.btnImportJson.addEventListener('click', () => dom.fileImport.click());
-  dom.fileImport.addEventListener('change', () => {
-    const file = dom.fileImport.files && dom.fileImport.files[0];
-    dom.fileImport.value = '';
-    handleImportFile(file);
-  });
-  dom.btnWav.addEventListener('click', handleWavExport);
-
-  // Banka
-  dom.bankClose.addEventListener('click', closeBank);
-  dom.bankDialog.addEventListener('click', (event) => {
-    if (event.target === dom.bankDialog) closeBank();
-  });
-  dom.bankDialog.addEventListener('close', () => setBankStatus(''));
-  dom.saveForm.addEventListener('submit', handleSaveSubmit);
-  dom.bankList.addEventListener('click', handleBankClick);
-
-  // Knihovna
+  // Knihovna herních předvoleb
   dom.btnLibrary.addEventListener('click', openLibrary);
   dom.libraryClose.addEventListener('click', closeLibrary);
   dom.libraryDialog.addEventListener('click', (event) => {
     if (event.target === dom.libraryDialog) closeLibrary();
   });
   dom.libraryDialog.addEventListener('close', resetLibrarySearch);
-  dom.librarySearch.addEventListener('input', () => {
-    library.query = dom.librarySearch.value;
-    renderLibrary();
-    dom.libraryList.scrollTop = 0;
-  });
-  dom.libraryGenres.addEventListener('click', (event) => {
-    const chip = event.target.closest?.('.lib-chip');
-    if (!chip || !chip.dataset.genre) return;
-    library.genre = chip.dataset.genre;
-    dom.libraryGenres.querySelectorAll('.lib-chip').forEach((btn) => {
-      const active = btn === chip;
-      btn.classList.toggle('is-active', active);
-      btn.setAttribute('aria-pressed', String(active));
-    });
-    renderLibrary();
-    dom.libraryList.scrollTop = 0;
-  });
   dom.libraryList.addEventListener('click', (event) => {
     const item = event.target.closest?.('.lib-item');
     if (!item) return;
     selectFromLibrary(Number(item.dataset.preset));
   });
+  dom.librarySearch.addEventListener('input', () => {
+    library.query = dom.librarySearch.value;
+    renderLibrary({ keepScroll: false });
+  });
+  dom.librarySearch.addEventListener('keydown', (event) => {
+    if (event.key !== 'Enter') return;
+    event.preventDefault();
+    const first = filteredPresetIndexes()[0];
+    if (first !== undefined) selectFromLibrary(first);
+  });
+  dom.libraryGenres.addEventListener('click', (event) => {
+    const chip = event.target.closest?.('.lib-chip');
+    if (!chip) return;
+    library.genre = chip.dataset.genre;
+    dom.libraryGenres.querySelectorAll('.lib-chip').forEach((btn) => {
+      const on = btn.dataset.genre === library.genre;
+      btn.classList.toggle('is-active', on);
+      btn.setAttribute('aria-pressed', String(on));
+    });
+    renderLibrary();
+  });
   dom.libraryRandom.addEventListener('click', randomFromLibrary);
-  dom.libraryPlay.addEventListener('click', () => {
-    togglePlayback();
-    syncLibraryPlayButton();
+  dom.libraryPlay.addEventListener('click', togglePlayback);
+
+  // Transport
+  dom.bpmDown.addEventListener('click', () => nudgeBpm(-1));
+  dom.bpmUp.addEventListener('click', () => nudgeBpm(1));
+  dom.bpmRange.addEventListener('input', () => setBpm(Number(dom.bpmRange.value)));
+  dom.bpmInput.addEventListener('input', onBpmInput);
+  dom.bpmInput.addEventListener('change', commitBpmInput);
+  dom.bpmInput.addEventListener('keydown', (event) => {
+    if (event.key === 'Enter') {
+      event.preventDefault();
+      dom.bpmInput.blur();
+    }
+  });
+  dom.swingRange.addEventListener('input', onSwingInput);
+  dom.volumeRange.addEventListener('input', onVolumeInput);
+
+  // Mřížka – myš, dotyk, tažení i klávesnice
+  dom.trackRows.addEventListener('pointerdown', onCellPointerDown);
+  dom.trackRows.addEventListener('click', onTrackRowsClick);
+  window.addEventListener('pointermove', onPointerMove, { passive: true });
+  window.addEventListener('pointerup', onPointerEnd);
+  window.addEventListener('pointercancel', onPointerEnd);
+  window.addEventListener('blur', () => {
+    dragPaint = null;
   });
 
-  // Globální
+  // Banka
+  dom.saveForm.addEventListener('submit', onSaveFormSubmit);
+  dom.bankList.addEventListener('click', onBankListClick);
+  dom.bankClose.addEventListener('click', closeBank);
+  dom.bankDialog.addEventListener('click', (event) => {
+    if (event.target === dom.bankDialog) closeBank();
+  });
+  dom.bankDialog.addEventListener('close', () => setBankStatus(''));
+
+  // Klávesy, změna velikosti, osciloskop
   window.addEventListener('keydown', onKeyDown);
-  window.addEventListener('pagehide', saveDraft);
-  document.addEventListener('visibilitychange', () => {
-    if (document.visibilityState === 'hidden') saveDraft();
-  });
-  window.addEventListener('resize', () => {
-    resizeScope();
-    if (!live.playing) drawScopeIdle();
-  });
-  if ('ResizeObserver' in window && dom.scopeCanvas) {
-    const observer = new ResizeObserver(() => {
-      resizeScope();
-      if (!live.playing) drawScopeIdle();
-    });
-    observer.observe(dom.scopeCanvas);
+  window.addEventListener('resize', resizeScope);
+  if (typeof ResizeObserver !== 'undefined') {
+    new ResizeObserver(resizeScope).observe(dom.scopeCanvas);
   }
 }
+
+/* ------------------------------------------------------------------ */
+/*  Start                                                              */
+/* ------------------------------------------------------------------ */
 
 function init() {
   initState();
   renderPresetTabs();
+  dom.libraryBadge.textContent = String(PRESETS.length - CLASSIC_COUNT);
+  renderGenreChips();
   renderStepHeads();
   renderTracks();
   syncTransportInputs();
   syncVolumeUI();
   updatePresetUI();
-  dom.libraryBadge.textContent = String(PRESETS.length);
-  bindEvents();
-  drawScopeIdle();
   setTransportUI();
-  // Upozorní na novou knihovnu herních předvoleb jen při první návštěvě.
-  const LIBRARY_HINT_KEY = 'tiny-synth:library-hint:v1';
-  try {
-    if (!window.localStorage.getItem(LIBRARY_HINT_KEY)) {
-      window.localStorage.setItem(LIBRARY_HINT_KEY, '1');
-      window.setTimeout(() => showToast('Novinka: 200 herních předvoleb najdeš v tlačítku „Knihovna“ (nebo klávesou ?).', 'ok'), 900);
-    }
-  } catch {
-    // Bez localStorage naši novinku prostě neukážeme.
-  }
+  bindEvents();
+  resizeScope();
+  drawScopeIdle();
 }
 
-if (document.readyState === 'loading') {
-  document.addEventListener('DOMContentLoaded', init, { once: true });
-} else {
-  init();
-}
+init();
