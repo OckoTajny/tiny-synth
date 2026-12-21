@@ -1,0 +1,19 @@
+{
+  "name": "tiny-synth",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Tiny Synth – malý step sequencer a syntezátor pro Jáchyma Šoltu",
+  "engines": {
+    "node": "^20.19.0 || >=22.12.0"
+  },
+  "scripts": {
+    "dev": "vite --host 0.0.0.0",
+    "build": "vite build",
+    "preview": "vite preview --host 0.0.0.0",
+    "presets": "node scripts/generate-presets.mjs"
+  },
+  "devDependencies": {
+    "vite": "^7.1.0"
+  }
+}
