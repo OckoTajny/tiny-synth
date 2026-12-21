@@ -1,0 +1,291 @@
+<!doctype html>
+<html lang="cs">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="theme-color" content="#0C0708" />
+    <meta
+      name="description"
+      content="Tiny Synth – malý step sequencer a syntezátor, který běží celý v prohlížeči. 16 kroků, bicí i melodie, WAV export."
+    />
+    <title>Tiny Synth — malý step sequencer</title>
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+  </head>
+  <body>
+    <div class="app">
+      <header class="topbar">
+        <a class="brand" href="./" aria-label="Tiny Synth – obnovit stránku">
+          <span class="brand-mark" aria-hidden="true">
+            <svg viewBox="0 0 24 24" shape-rendering="crispEdges">
+              <rect x="4" y="4" width="2" height="16" fill="#5B3B3E" />
+              <rect x="11" y="4" width="2" height="16" fill="#5B3B3E" />
+              <rect x="18" y="4" width="2" height="16" fill="#5B3B3E" />
+              <rect x="2" y="6" width="6" height="4" fill="#FF5A5E" />
+              <rect x="2" y="6" width="6" height="1" fill="#FF9A9C" />
+              <rect x="9" y="13" width="6" height="4" fill="#FFD166" />
+              <rect x="9" y="13" width="6" height="1" fill="#FFE6A6" />
+              <rect x="16" y="8" width="6" height="4" fill="#4FE0C0" />
+              <rect x="16" y="8" width="6" height="1" fill="#9BF2DF" />
+            </svg>
+          </span>
+          <span class="brand-copy">
+            <span class="brand-title">TINY <em>SYNTH</em></span>
+            <span class="brand-sub">STEP SEQUENCER <span class="sep">/</span> 16 KROKŮ <span class="sep">/</span> 7 STOP</span>
+          </span>
+        </a>
+
+        <div class="top-actions" role="toolbar" aria-label="Akce s patternem">
+          <button class="btn" id="btnRandom" type="button" title="Vygenerovat náhodný pattern v C moll pentatonice">
+            <svg class="btn-icon" viewBox="0 0 16 16" aria-hidden="true" shape-rendering="crispEdges">
+              <rect x="2" y="2" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2" />
+              <rect x="4.5" y="4.5" width="2" height="2" />
+              <rect x="9.5" y="4.5" width="2" height="2" />
+              <rect x="7" y="7" width="2" height="2" />
+              <rect x="4.5" y="9.5" width="2" height="2" />
+              <rect x="9.5" y="9.5" width="2" height="2" />
+            </svg>
+            <span class="btn-label">Náhodný</span>
+          </button>
+          <button class="btn" id="btnSave" type="button" title="Uložit aktuální pattern do prohlížeče">
+            <svg class="btn-icon" viewBox="0 0 16 16" aria-hidden="true" shape-rendering="crispEdges">
+              <path d="M2 2h10l2 2v10H2z" fill="none" stroke="currentColor" stroke-width="1.8" />
+              <path d="M5 2v4h5V2M5 14V9h6v5" fill="none" stroke="currentColor" stroke-width="1.8" />
+            </svg>
+            <span class="btn-label">Uložit</span>
+          </button>
+          <button class="btn" id="btnLoad" type="button" title="Načíst uložený pattern z prohlížeče">
+            <svg class="btn-icon" viewBox="0 0 16 16" aria-hidden="true" shape-rendering="crispEdges">
+              <path d="M2 4h5l1.5 2H14v8H2z" fill="none" stroke="currentColor" stroke-width="1.8" />
+              <path d="M5 8h6M5 10.5h4" fill="none" stroke="currentColor" stroke-width="1.5" />
+            </svg>
+            <span class="btn-label">Načíst</span>
+          </button>
+          <span class="toolbar-sep" aria-hidden="true"></span>
+          <button class="btn" id="btnExportJson" type="button" title="Stáhnout pattern jako soubor JSON" aria-label="Exportovat pattern jako JSON">
+            <svg class="btn-icon" viewBox="0 0 16 16" aria-hidden="true" shape-rendering="crispEdges">
+              <path d="M8 2v8M5 7l3 3 3-3M3 13h10" fill="none" stroke="currentColor" stroke-width="1.8" />
+            </svg>
+            <span class="btn-label">Export JSON</span>
+          </button>
+          <button class="btn" id="btnImportJson" type="button" title="Načíst pattern ze souboru JSON" aria-label="Importovat pattern z JSON">
+            <svg class="btn-icon" viewBox="0 0 16 16" aria-hidden="true" shape-rendering="crispEdges">
+              <path d="M8 11V3M5 6l3-3 3 3M3 13h10" fill="none" stroke="currentColor" stroke-width="1.8" />
+            </svg>
+            <span class="btn-label">Import JSON</span>
+          </button>
+          <button class="btn btn-accent" id="btnWav" type="button" title="Vykreslit pattern do WAV (jedno kolo + dozvuk, respektuje M/S)">
+            <svg class="btn-icon" viewBox="0 0 16 16" aria-hidden="true" shape-rendering="crispEdges">
+              <rect x="1" y="6" width="2" height="4" />
+              <rect x="4.5" y="3" width="2" height="10" />
+              <rect x="8" y="5" width="2" height="6" />
+              <rect x="11.5" y="1.5" width="2" height="13" />
+            </svg>
+            <span class="btn-label" id="wavLabel">WAV ↓</span>
+          </button>
+        </div>
+      </header>
+
+      <section class="preset-rail" aria-label="Předvolené patterny">
+        <span class="rail-label">PATTERN</span>
+        <div id="presetTabs" class="preset-tabs" role="group" aria-label="Klasické předvolby"></div>
+        <button class="btn library-btn" id="btnLibrary" type="button" title="Otevřít knihovnu 200 herních předvoleb podle žánru">
+          <svg class="btn-icon" viewBox="0 0 16 16" aria-hidden="true" shape-rendering="crispEdges">
+            <rect x="2" y="2" width="3" height="3" />
+            <rect x="6.5" y="2" width="3" height="3" />
+            <rect x="11" y="2" width="3" height="3" />
+            <rect x="2" y="6.5" width="3" height="3" />
+            <rect x="6.5" y="6.5" width="3" height="3" />
+            <rect x="11" y="6.5" width="3" height="3" />
+            <rect x="2" y="11" width="3" height="3" />
+            <rect x="6.5" y="11" width="3" height="3" />
+            <rect x="11" y="11" width="3" height="3" />
+          </svg>
+          <span class="btn-label">Knihovna</span>
+          <span class="library-count" id="libraryBadge">200</span>
+        </button>
+        <div class="rail-now" title="Aktuální pattern">
+          <span class="rail-dot" aria-hidden="true"></span>
+          <span id="nowName">01 · Neon Alley</span>
+          <span id="nowGenre" class="now-genre" hidden></span>
+        </div>
+      </section>
+
+      <section class="transport" aria-label="Transport a ovládání">
+        <div class="card transport-card">
+          <div class="transport-buttons">
+            <button id="btnPlay" class="play-btn" type="button" aria-label="Přehrát pattern" title="Přehrát (mezerník)">
+              <svg class="icon-play" viewBox="0 0 24 24" aria-hidden="true" shape-rendering="crispEdges">
+                <path d="M7 4h3v2h3v2h3v2h2v4h-2v2h-3v2h-3v2H7z" fill="currentColor" />
+              </svg>
+              <span class="eq" aria-hidden="true"><i></i><i></i><i></i></span>
+            </button>
+            <button id="btnStop" class="stop-btn" type="button" aria-label="Zastavit přehrávání" title="Zastavit (mezerník)" disabled>
+              <svg viewBox="0 0 24 24" aria-hidden="true" shape-rendering="crispEdges">
+                <rect x="6" y="6" width="12" height="12" fill="currentColor" />
+              </svg>
+            </button>
+          </div>
+          <div class="transport-status">
+            <span class="eyebrow">TRANSPORT</span>
+            <strong id="transportLabel" class="status-title">PŘIPRAVENO</strong>
+            <span class="status-sub">krok <b id="stepReadout">--</b>/16 <span class="kbd">SPACE</span></span>
+          </div>
+        </div>
+
+        <div class="card tempo-card">
+          <div class="card-top">
+            <label class="eyebrow" for="bpmInput">TEMPO</label>
+            <span class="eyebrow eyebrow-dim">60–200 BPM</span>
+          </div>
+          <div class="tempo-row">
+            <button type="button" class="step-btn" id="bpmDown" aria-label="Snížit tempo o 1 BPM">−</button>
+            <div class="tempo-display">
+              <input
+                id="bpmInput"
+                class="tempo-input"
+                type="number"
+                min="60"
+                max="200"
+                step="1"
+                value="124"
+                inputmode="numeric"
+                autocomplete="off"
+                spellcheck="false"
+                aria-label="Tempo v BPM"
+              />
+              <span class="tempo-unit">BPM</span>
+            </div>
+            <button type="button" class="step-btn" id="bpmUp" aria-label="Zvýšit tempo o 1 BPM">+</button>
+          </div>
+          <input id="bpmRange" class="range" type="range" min="60" max="200" step="1" value="124" aria-label="Tempo" />
+        </div>
+
+        <div class="card swing-card">
+          <div class="card-top">
+            <label class="eyebrow" for="swingRange">SWING</label>
+            <output id="swingOut" class="value" for="swingRange">10 %</output>
+          </div>
+          <input id="swingRange" class="range" type="range" min="0" max="70" step="1" value="10" aria-label="Swing v procentech" />
+          <div class="range-ends"><span>ROVNĚ</span><span>ŠOUPÁK</span></div>
+        </div>
+
+        <div class="card volume-card">
+          <div class="card-top">
+            <label class="eyebrow" for="volumeRange">HLASITOST</label>
+            <output id="volumeOut" class="value" for="volumeRange">72 %</output>
+          </div>
+          <input id="volumeRange" class="range" type="range" min="0" max="100" step="1" value="72" aria-label="Celková hlasitost" />
+          <div class="range-ends"><span>TICHO</span><span>PLNÁ</span></div>
+        </div>
+
+        <div class="card scope-card">
+          <div class="card-top">
+            <span class="eyebrow">VÝSTUP</span>
+            <span id="scopeLabel" class="eyebrow eyebrow-dim">KLID</span>
+          </div>
+          <canvas id="scope" class="scope" aria-hidden="true"></canvas>
+        </div>
+      </section>
+
+      <main>
+        <section class="sequencer" aria-label="Krok sequencer">
+          <div class="seq-head" aria-hidden="true">
+            <span class="seq-head-label">STOPA</span>
+            <span class="seq-head-notes"></span>
+            <div class="step-heads" id="stepHeads"></div>
+          </div>
+          <div id="trackRows" class="track-rows"></div>
+          <div class="seq-foot">
+            <span class="seq-hint"><span class="foot-plus" aria-hidden="true">+</span> Klikni nebo táhni pro kreslení. Enter na zaostřené buňce krok přepne.</span>
+            <span class="seq-hint seq-hint-right"><span class="kbd">M</span> ztlumit <span class="sep">·</span> <span class="kbd">S</span> sólo</span>
+          </div>
+        </section>
+      </main>
+
+      <footer class="footer">
+        <p class="footer-credit">
+          <span class="footer-pixel" aria-hidden="true"></span>
+          Tiny Synth <span class="sep">/</span> malý step sequencer &amp; syntezátor <span class="sep">/</span> vyrobeno pro Jáchyma Šoltu
+        </p>
+        <p class="footer-keys">
+          <span class="kbd">SPACE</span> play / stop <span class="sep">·</span> <span class="kbd">1–7</span> klasické patterny
+          <span class="sep">·</span> knihovna: 200 herních předvoleb
+        </p>
+      </footer>
+    </div>
+
+    <dialog id="bankDialog" class="dialog" aria-labelledby="bankTitle">
+      <div class="dialog-inner">
+        <header class="dialog-head">
+          <div>
+            <span class="eyebrow eyebrow-red">LOKÁLNÍ BANKA</span>
+            <h2 id="bankTitle">Uložit &amp; načíst pattern</h2>
+          </div>
+          <button type="button" class="dialog-close" id="bankClose" aria-label="Zavřít banku">✕</button>
+        </header>
+        <p class="dialog-note">Patterny zůstávají jen v tomto prohlížeči (localStorage). Nic se nikam neposílá.</p>
+        <p id="bankStatus" class="bank-status" role="status" aria-live="polite"></p>
+
+        <form id="saveForm" class="save-form" autocomplete="off">
+          <label class="field-label" for="saveName">Název patternu</label>
+          <div class="save-row">
+            <input id="saveName" class="text-input" type="text" maxlength="40" placeholder="Např. Páteční jam" required />
+            <button type="submit" class="btn btn-accent">Uložit</button>
+          </div>
+        </form>
+
+        <section class="bank-section" aria-labelledby="bankListTitle">
+          <div class="bank-section-head">
+            <h3 id="bankListTitle">Uložené patterny</h3>
+            <span id="bankCount" class="eyebrow eyebrow-dim">0</span>
+          </div>
+          <ul id="bankList" class="bank-list"></ul>
+          <p id="bankEmpty" class="bank-empty">Zatím je banka prázdná. Ulož první pattern výše.</p>
+        </section>
+      </div>
+    </dialog>
+
+    <dialog id="libraryDialog" class="dialog dialog-library" aria-labelledby="libraryTitle">
+      <div class="dialog-inner">
+        <header class="dialog-head">
+          <div>
+            <span class="eyebrow eyebrow-red">HERNÍ KNIHOVNA · 200 PATTERNŮ</span>
+            <h2 id="libraryTitle">Předvolby podle žánru</h2>
+          </div>
+          <button type="button" class="dialog-close" id="libraryClose" aria-label="Zavřít knihovnu">✕</button>
+        </header>
+
+        <div class="lib-controls">
+          <div class="lib-search-row">
+            <input
+              id="librarySearch"
+              class="text-input"
+              type="search"
+              placeholder="Hledat podle názvu…"
+              aria-label="Hledat předvolbu podle názvu"
+              autocomplete="off"
+              spellcheck="false"
+            />
+            <button id="libraryRandom" class="btn" type="button" title="Náhodně vybrat předvolbu z aktuálního filtru a přehrát ji">Náhodná</button>
+          </div>
+          <div id="libraryGenres" class="lib-genres" role="group" aria-label="Žánry"></div>
+        </div>
+
+        <div class="lib-bar">
+          <span id="libraryCount" class="eyebrow eyebrow-dim" role="status" aria-live="polite">200 patternů</span>
+          <span id="libraryNow" class="lib-now">Vybráno: —</span>
+          <button id="libraryPlay" class="btn btn-small btn-accent" type="button" aria-pressed="false">▶ Přehrát</button>
+        </div>
+
+        <ul id="libraryList" class="lib-list" aria-label="Předvolby"></ul>
+        <p id="libraryEmpty" class="bank-empty" hidden>Nic jsme nenašli. Zkus jiné jméno nebo kategorii Vše.</p>
+        <p class="dialog-note">Klik na pattern ho načte a rovnou spustí. Mezerník hraje / zastaví, Esc zavře knihovnu.</p>
+      </div>
+    </dialog>
+
+    <div id="toast" class="toast" role="status" aria-live="polite"></div>
+    <input id="fileImport" type="file" accept=".json,application/json" hidden />
+
+    <script type="module" src="/src/main.js"></script>
+  </body>
+</html>
