@@ -1,0 +1,41 @@
+name: Assemble source
+
+on:
+  push:
+    branches: [main]
+
+permissions:
+  contents: write
+
+jobs:
+  assemble:
+    if: contains(github.event.head_commit.message, '[assemble]')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Assemble files from parts
+        shell: bash
+        run: |
+          set -euo pipefail
+          cat .parts/main.js.* > src/main.js
+          cat .parts/styles.css.* > src/styles.css
+          cat .parts/package-lock.json.* > package-lock.json
+
+          node scripts/generate-presets.mjs
+
+          mkdir -p public/fonts
+          for f in jetbrains-mono-latin-wght-normal.woff2 jetbrains-mono-latin-ext-wght-normal.woff2 silkscreen-latin-400-normal.woff2 silkscreen-latin-700-normal.woff2 silkscreen-latin-ext-400-normal.woff2 silkscreen-latin-ext-700-normal.woff2; do
+            curl -fsSL "https://tiny-synth-ymf9q8.freebuff.site/fonts/$f" -o "public/fonts/$f"
+          done
+
+          rm -rf .parts .github/workflows/assemble-source.yml
+          rmdir .github/workflows .github 2>/dev/null || true
+
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A
+          git commit -m "Assemble final source files"
+          git push
