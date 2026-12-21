@@ -1,0 +1,32 @@
+name: Fix main.js tail
+
+on:
+  push:
+    branches: [main]
+
+permissions:
+  contents: write
+
+jobs:
+  fix:
+    if: contains(github.event.head_commit.message, '[fixmain]')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Replace tail of src/main.js
+        shell: bash
+        run: |
+          set -euo pipefail
+          head -n 1118 src/main.js > /tmp/main.new
+          cat .parts/main-tail >> /tmp/main.new
+          mv /tmp/main.new src/main.js
+          rm -rf .parts .github/workflows/fix-main.yml
+          rmdir .github/workflows .github 2>/dev/null || true
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A
+          git commit -m "Fix UI logic file tail"
+          git push
