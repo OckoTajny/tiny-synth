@@ -1,0 +1,42 @@
+name: Assemble source
+
+on:
+  push:
+    branches: [main]
+
+permissions:
+  contents: write
+
+jobs:
+  assemble:
+    if: contains(github.event.head_commit.message, '[assemble]')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Download source archive
+        run: |
+          set -euo pipefail
+          curl -fsSL "https://tiny-synth-ymf9q8-preview.freebuff.site/_upload-src-1cd09b9063.tgz" -o /tmp/src.tgz
+          echo "1cd09b906361b51358bb62cc9ca7b38b7ae5cedbad1ee27e9df8ae71bb173aa4  /tmp/src.tgz" | sha256sum -c -
+          tar -xzf /tmp/src.tgz -C .
+      - name: Generate, test and build
+        run: |
+          npm ci
+          npm run songs
+          npm run icons
+          npm run check:songs
+          npm run build
+          rm -rf dist
+      - name: Commit results
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git rm -q .github/workflows/assemble-songs.yml
+          git add -A
+          git commit -m "Add 3-minute song arrangements, PWA and icons"
+          git push
