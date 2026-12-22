@@ -11,7 +11,10 @@
     "dev": "vite --host 0.0.0.0",
     "build": "vite build",
     "preview": "vite preview --host 0.0.0.0",
-    "presets": "node scripts/generate-presets.mjs"
+    "presets": "node scripts/generate-presets.mjs",
+    "songs": "node scripts/generate-songs.mjs",
+    "check:songs": "node scripts/check-lengths.mjs",
+    "icons": "node scripts/generate-icons.mjs"
   },
   "devDependencies": {
     "vite": "^7.1.0"

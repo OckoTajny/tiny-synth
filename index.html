@@ -4,12 +4,18 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <meta name="theme-color" content="#0C0708" />
+    <meta name="mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+    <meta name="apple-mobile-web-app-title" content="Tiny Synth" />
     <meta
       name="description"
-      content="Tiny Synth – malý step sequencer a syntezátor, který běží celý v prohlížeči. 16 kroků, bicí i melodie, WAV export."
+      content="Tiny Synth – malý step sequencer a syntezátor, který běží celý v prohlížeči. 200 herních předvoleb, skladby 3+ minuty, WAV export, offline hraní."
     />
     <title>Tiny Synth — malý step sequencer</title>
     <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="manifest" href="/manifest.webmanifest" />
+    <link rel="apple-touch-icon" href="/icons/apple-touch-icon.png" />
   </head>
   <body>
     <div class="app">
@@ -73,7 +79,7 @@
             </svg>
             <span class="btn-label">Import JSON</span>
           </button>
-          <button class="btn btn-accent" id="btnWav" type="button" title="Vykreslit pattern do WAV (jedno kolo + dozvuk, respektuje M/S)">
+          <button class="btn btn-accent" id="btnWav" type="button" title="Export do WAV: krátká smyčka (16 kroků) nebo celá skladba (3+ minuty), respektuje M/S">
             <svg class="btn-icon" viewBox="0 0 16 16" aria-hidden="true" shape-rendering="crispEdges">
               <rect x="1" y="6" width="2" height="4" />
               <rect x="4.5" y="3" width="2" height="10" />
@@ -81,6 +87,12 @@
               <rect x="11.5" y="1.5" width="2" height="13" />
             </svg>
             <span class="btn-label" id="wavLabel">WAV ↓</span>
+          </button>
+          <button class="btn btn-install" id="btnInstall" type="button" title="Nainstalovat Tiny Synth jako aplikaci na plochu" hidden>
+            <svg class="btn-icon" viewBox="0 0 16 16" aria-hidden="true" shape-rendering="crispEdges">
+              <path d="M8 2v8M5 7l3 3 3-3M3 13h10" fill="none" stroke="currentColor" stroke-width="1.8" />
+            </svg>
+            <span class="btn-label">Instalovat</span>
           </button>
         </div>
       </header>
@@ -187,6 +199,34 @@
         </div>
       </section>
 
+      <section class="song-strip card" aria-label="Skladba a průběh přehrávání">
+        <div class="song-mode">
+          <span class="eyebrow">REŽIM</span>
+          <div class="mode-switch" role="group" aria-label="Režim přehrávání">
+            <button type="button" class="mode-btn is-active" id="modeSong" aria-pressed="true" title="Přehrát celou aranžovanou skladbu (Intro, A, B, Break… aspoň 3 minuty)">Skladba</button>
+            <button type="button" class="mode-btn" id="modeLoop" aria-pressed="false" title="Přehrát jen 16krokovou smyčku patternu">Smyčka</button>
+          </div>
+        </div>
+        <div class="song-progress">
+          <div class="song-info">
+            <span class="section-badge" id="sectionBadge" title="Aktuální část skladby">♪</span>
+            <span class="song-part" id="songPart">Skladba</span>
+            <span class="song-time" id="songTime">0:00 / 0:00</span>
+          </div>
+          <div
+            class="progress-track"
+            id="songProgress"
+            role="progressbar"
+            aria-label="Průběh skladby"
+            aria-valuemin="0"
+            aria-valuemax="100"
+            aria-valuenow="0"
+          >
+            <div class="progress-fill" id="songProgressBar"></div>
+          </div>
+        </div>
+      </section>
+
       <main>
         <section class="sequencer" aria-label="Krok sequencer">
           <div class="seq-head" aria-hidden="true">
@@ -280,6 +320,32 @@
         <ul id="libraryList" class="lib-list" aria-label="Předvolby"></ul>
         <p id="libraryEmpty" class="bank-empty" hidden>Nic jsme nenašli. Zkus jiné jméno nebo kategorii Vše.</p>
         <p class="dialog-note">Klik na pattern ho načte a rovnou spustí. Mezerník hraje / zastaví, Esc zavře knihovnu.</p>
+      </div>
+    </dialog>
+
+    <dialog id="wavDialog" class="dialog dialog-wav" aria-labelledby="wavTitle">
+      <div class="dialog-inner">
+        <header class="dialog-head">
+          <div>
+            <span class="eyebrow eyebrow-red">EXPORT ZVUKU</span>
+            <h2 id="wavTitle">Export do WAV</h2>
+          </div>
+          <button type="button" class="dialog-close" id="wavClose" aria-label="Zavřít export WAV">✕</button>
+        </header>
+        <p class="dialog-note">Offline render 44,1 kHz stereo / 16 bitů. Respektuje mute, sólo i aktuální hlasitost.</p>
+        <div class="wav-choices">
+          <button type="button" class="wav-choice" id="wavLoop">
+            <span class="wav-choice-title">Krátká smyčka</span>
+            <span class="wav-choice-sub" id="wavLoopInfo">16 kroků + dozvuk</span>
+            <span class="wav-choice-tag">Rychlé</span>
+          </button>
+          <button type="button" class="wav-choice wav-choice-song" id="wavSong">
+            <span class="wav-choice-title">Celá skladba</span>
+            <span class="wav-choice-sub" id="wavSongInfo">3+ minuty</span>
+            <span class="wav-choice-tag">3+ minuty</span>
+          </button>
+        </div>
+        <p id="wavStatus" class="bank-status" role="status" aria-live="polite"></p>
       </div>
     </dialog>
 

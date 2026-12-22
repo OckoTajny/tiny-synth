@@ -27,11 +27,15 @@ import {
   isStepHit,
   isTrackAudible,
   renderPatternToWav,
+  renderSongToWav,
   scheduleStep,
   stepSeconds,
   swingOffset,
   triggerInstrument,
 } from './audio.js';
+import { barSeconds, expandSong, planSong } from './arrangement.js';
+import { SONGS } from './songs-data.js';
+import { registerServiceWorker, setupInstallPrompt } from './pwa.js';
 
 /* ------------------------------------------------------------------ */
 /*  Konstanty a DOM                                                    */
@@ -97,6 +101,21 @@ const dom = {
   libraryList: $('#libraryList'),
   libraryEmpty: $('#libraryEmpty'),
   toast: $('#toast'),
+  modeSong: $('#modeSong'),
+  modeLoop: $('#modeLoop'),
+  sectionBadge: $('#sectionBadge'),
+  songPart: $('#songPart'),
+  songTime: $('#songTime'),
+  songProgress: $('#songProgress'),
+  songProgressBar: $('#songProgressBar'),
+  wavDialog: $('#wavDialog'),
+  wavClose: $('#wavClose'),
+  wavLoop: $('#wavLoop'),
+  wavSong: $('#wavSong'),
+  wavLoopInfo: $('#wavLoopInfo'),
+  wavSongInfo: $('#wavSongInfo'),
+  wavStatus: $('#wavStatus'),
+  btnInstall: $('#btnInstall'),
 };
 
 /* ------------------------------------------------------------------ */
@@ -119,13 +138,19 @@ const GENRE_BY_ID = Object.fromEntries(GAME_GENRES.map((genre) => [genre.id, gen
 // Živé přehrávání
 const live = {
   playing: false,
+  mode: 'song', // 'song' = celá aranžovaná skladba, 'loop' = 16kroková smyčka
   graph: null,
   timer: null,
   raf: 0,
   nextStepTime: 0,
-  nextStep: 0,
+  nextStep: 0, // pořadové číslo kroku v rámci aktuálního cyklu (0..15, nebo 0..totalSteps-1)
   queue: [],
   uiStep: -1,
+  song: null, // { arrangement, bars, totalBars, totalSteps }
+  progressWidth: '',
+  sectionKey: '',
+  timeText: '',
+  mediaTick: 0,
 };
 
 // Lazy Web Audio: vytvoří se až při první interakci (prohlížeče blokují zvuk před gestem).
@@ -292,6 +317,129 @@ function saveDraft() {
 }
 
 /* ------------------------------------------------------------------ */
+/*  Skladba: plán, průběh, čas a Media Session                         */
+/* ------------------------------------------------------------------ */
+
+function currentSongPlan() {
+  // Předvolba má plán uložený v songs-data.js; upravený / náhodný pattern si ho spočítá stejně deterministicky.
+  if (state.activePreset !== null && SONGS[state.activePreset]) return SONGS[state.activePreset];
+  return planSong(state.pattern, `custom:${state.pattern.name || 'pattern'}`);
+}
+
+function buildLiveSong() {
+  const arrangement = currentSongPlan();
+  const expanded = expandSong(state.pattern, arrangement);
+  live.song = { arrangement, ...expanded };
+  // Po změně BPM může mít skladba jiný počet taktů – držíme pozici uvnitř nové skladby.
+  if (live.nextStep >= expanded.totalSteps) live.nextStep %= expanded.totalSteps;
+  if (live.uiStep >= expanded.totalSteps) live.uiStep = -1;
+}
+
+function refreshLiveSong() {
+  if (live.song) buildLiveSong();
+}
+
+function songDurationForDisplay() {
+  const arrangement = currentSongPlan();
+  const bars = arrangement.sections.reduce((sum, section) => sum + section.bars.length * section.repeat, 0);
+  return { bars, seconds: bars * barSeconds(state.pattern.bpm) };
+}
+
+function formatTime(seconds) {
+  const safe = Math.max(0, Math.floor(seconds + 0.0001));
+  return `${Math.floor(safe / 60)}:${String(safe % 60).padStart(2, '0')}`;
+}
+
+function updateModeUI() {
+  const inSong = live.mode === 'song';
+  dom.modeSong.classList.toggle('is-active', inSong);
+  dom.modeSong.setAttribute('aria-pressed', String(inSong));
+  dom.modeLoop.classList.toggle('is-active', !inSong);
+  dom.modeLoop.setAttribute('aria-pressed', String(!inSong));
+  if (!live.playing) {
+    if (inSong) {
+      const { bars, seconds } = songDurationForDisplay();
+      dom.sectionBadge.textContent = '♪';
+      dom.songPart.textContent = `Skladba · ${bars} taktů`;
+      dom.songTime.textContent = `0:00 / ${formatTime(seconds)}`;
+    } else {
+      dom.sectionBadge.textContent = 'S';
+      dom.songPart.textContent = 'Smyčka · 16 kroků';
+      dom.songTime.textContent = `0:00 / ${formatTime(STEP_COUNT * stepSeconds(state.pattern.bpm))}`;
+    }
+    dom.songProgressBar.style.width = '0%';
+    dom.songProgress.setAttribute('aria-valuenow', '0');
+    live.progressWidth = '';
+    live.sectionKey = '';
+    live.timeText = '';
+  }
+  updateMediaSession();
+}
+
+function setPlayMode(mode) {
+  if (mode !== 'song' && mode !== 'loop') return;
+  if (live.mode === mode) return;
+  live.mode = mode;
+  if (live.playing && audio) {
+    const ctx = audio.ctx;
+    live.queue = [];
+    live.nextStep = 0;
+    live.uiStep = -1;
+    live.nextStepTime = ctx.currentTime + 0.06;
+    if (mode === 'song') buildLiveSong();
+    setPlayhead(null);
+    scheduler();
+  }
+  updateModeUI();
+}
+
+const MEDIA_ARTWORK = [
+  { src: new URL('./icons/icon-192.png', document.baseURI).href, sizes: '192x192', type: 'image/png' },
+  { src: new URL('./icons/icon-512.png', document.baseURI).href, sizes: '512x512', type: 'image/png' },
+];
+
+function mediaSessionSafe(fn) {
+  try {
+    fn();
+  } catch {
+    // Starší prohlížeč danou funkci Media Session nemá – přeskočíme ji.
+  }
+}
+
+function setupMediaSession() {
+  if (!('mediaSession' in navigator)) return;
+  const ms = navigator.mediaSession;
+  mediaSessionSafe(() => ms.setActionHandler('play', () => startPlayback()));
+  mediaSessionSafe(() => ms.setActionHandler('pause', () => stopPlayback()));
+  mediaSessionSafe(() => ms.setActionHandler('stop', () => stopPlayback()));
+  updateMediaSession();
+}
+
+function updateMediaSession() {
+  if (!('mediaSession' in navigator)) return;
+  const ms = navigator.mediaSession;
+  const title = state.activePreset !== null ? PRESETS[state.activePreset].name : state.pattern.name || 'Vlastní pattern';
+  const album = live.mode === 'song' ? 'Skladba · 3+ minuty' : 'Smyčka · 16 kroků';
+  mediaSessionSafe(() => {
+    if (typeof MediaMetadata === 'function') {
+      ms.metadata = new MediaMetadata({ title, artist: 'Tiny Synth', album, artwork: MEDIA_ARTWORK });
+    }
+    ms.playbackState = live.playing ? 'playing' : 'paused';
+  });
+}
+
+function updateMediaSessionPosition(elapsed, total) {
+  if (!live.playing || !(total > 0)) return;
+  const ms = navigator.mediaSession;
+  if (!ms || typeof ms.setPositionState !== 'function') return;
+  const now = performance.now();
+  if (now - live.mediaTick < 900) return;
+  live.mediaTick = now;
+  const position = clamp(elapsed, 0, Math.max(0, total - 0.01));
+  mediaSessionSafe(() => ms.setPositionState({ duration: total, playbackRate: 1, position }));
+}
+
+/* ------------------------------------------------------------------ */
 /*  Zvuk – lazy inicializace a náhled                                  */
 /* ------------------------------------------------------------------ */
 
@@ -406,11 +554,19 @@ function applyPattern(pattern, { activePreset = null, scrollTabs = false } = {})
   renderTracks();
   syncTransportInputs();
   updatePresetUI({ scroll: scrollTabs });
+  if (live.playing && live.mode === 'song') refreshLiveSong();
   if (live.playing && live.uiStep >= 0) {
-    setPlayhead(live.uiStep);
-    flashRows(live.uiStep);
+    const step = live.uiStep % STEP_COUNT;
+    setPlayhead(step);
+    if (live.mode === 'song' && live.song) {
+      const bar = live.song.bars[Math.floor(live.uiStep / STEP_COUNT) % live.song.bars.length];
+      flashRows(step, bar?.tracks);
+    } else {
+      flashRows(step);
+    }
   }
   saveDraft();
+  updateModeUI();
 }
 
 function loadPreset(index, { announce = false } = {}) {
@@ -745,12 +901,12 @@ function setPlayhead(step) {
   stepNums[step]?.classList.add('is-playhead');
 }
 
-function flashRows(step) {
+function flashRows(step, tracks = state.pattern.tracks) {
   const audition = { mute: state.mute, solo: state.solo };
   for (const def of TRACKS) {
     const row = rowEls[def.id];
     if (!row) continue;
-    const firing = isTrackAudible(def.id, audition) && isStepHit(state.pattern, def.id, step);
+    const firing = isTrackAudible(def.id, audition) && isStepHit({ tracks }, def.id, step);
     row.classList.toggle('is-firing', firing);
   }
 }
@@ -761,6 +917,7 @@ function flashRows(step) {
 
 function afterPatternEdit() {
   markCustom();
+  if (live.playing && live.mode === 'song') refreshLiveSong();
   saveDraft();
 }
 
@@ -921,6 +1078,9 @@ function setBpm(value, { fromInput = false } = {}) {
       audio.previewGraph.delay.delayTime.setTargetAtTime(clamp(stepSeconds(bpm) * 3, 0.05, 1.9), audio.ctx.currentTime, 0.02);
     }
     saveDraft();
+    // Jiné BPM = nový plán skladby (aby pořád trvala aspoň 3 minuty) a nová délka.
+    if (live.playing && live.mode === 'song') refreshLiveSong();
+    updateModeUI();
   }
   updateBpmUI({ skipInput: fromInput });
 }
@@ -983,29 +1143,39 @@ function setTransportUI() {
   dom.scopeLabel.textContent = playing ? 'LIVE' : 'KLID';
   if (!playing) dom.stepReadout.textContent = '--';
   syncLibraryPlayButton();
+  updateMediaSession();
 }
 
 function scheduler() {
   if (!live.playing || !live.graph || !audio) return;
   const ctx = audio.ctx;
   const stepDur = stepSeconds(state.pattern.bpm);
+  const inSong = live.mode === 'song' && live.song;
+  const cycleSteps = inSong ? live.song.totalSteps : STEP_COUNT;
 
   // Po návratu z jiné záložky (kdy prohlížeč přibrzdil časovače) přeskočíme zmeškané kroky,
-  // aby se neozvala sprška několika not najednou.
+  // aby se neozvala sprška několika not najednou. Plánuje se vždy dopředu podle Web Audio času,
+  // takže se rytmus nerozjede a přechod na další kolo skladby je plynulý.
   if (live.nextStepTime < ctx.currentTime - 0.06) {
     const behind = ctx.currentTime - live.nextStepTime;
     const skip = Math.ceil(behind / stepDur);
-    live.nextStep = (live.nextStep + skip) % STEP_COUNT;
+    live.nextStep = (live.nextStep + skip) % cycleSteps;
     live.nextStepTime += skip * stepDur;
   }
 
   const audition = { mute: state.mute, solo: state.solo };
   while (live.nextStepTime < ctx.currentTime + SCHEDULE_AHEAD) {
-    const step = live.nextStep;
+    const g = live.nextStep;
+    const step = g % STEP_COUNT;
     const when = live.nextStepTime + swingOffset(step, stepDur, state.pattern.swing);
-    scheduleStep(ctx, live.graph, state.pattern, step, when, stepDur, audition);
-    live.queue.push({ step, when });
-    live.nextStep = (step + 1) % STEP_COUNT;
+    if (inSong) {
+      const bar = live.song.bars[Math.floor(g / STEP_COUNT) % live.song.totalBars];
+      scheduleStep(ctx, live.graph, { tracks: bar.tracks }, step, when, stepDur, audition);
+    } else {
+      scheduleStep(ctx, live.graph, state.pattern, step, when, stepDur, audition);
+    }
+    live.queue.push({ g, step, when });
+    live.nextStep = (g + 1) % cycleSteps;
     live.nextStepTime += stepDur;
   }
 }
@@ -1013,18 +1183,65 @@ function scheduler() {
 function updatePlayheadUI() {
   if (!audio) return;
   const ctx = audio.ctx;
+  const stepDur = stepSeconds(state.pattern.bpm);
   // Malý vizuální předstih, aby zvýraznění kroku nepředbíhalo zvuk.
   const latency = Math.min(0.035, Math.max(0, ctx.outputLatency || ctx.baseLatency || 0));
   const now = ctx.currentTime + latency;
 
   while (live.queue.length > 1 && live.queue[1].when <= now) live.queue.shift();
   const head = live.queue[0];
-  if (head && head.when <= now && head.step !== live.uiStep) {
-    live.uiStep = head.step;
+  if (!head || head.when > now) return;
+
+  if (head.g !== live.uiStep) {
+    live.uiStep = head.g;
     setPlayhead(head.step);
     dom.stepReadout.textContent = String(head.step + 1).padStart(2, '0');
-    flashRows(head.step);
+    if (live.mode === 'song' && live.song) {
+      const bar = live.song.bars[Math.floor(head.g / STEP_COUNT) % live.song.totalBars];
+      flashRows(head.step, bar?.tracks);
+    } else {
+      flashRows(head.step);
+    }
   }
+  updateSongProgress(head, now, stepDur);
+}
+
+/** Ukazatel průběhu: čas, část skladby (Intro / A / B / Break…) a pruh postupu. */
+function updateSongProgress(head, now, stepDur) {
+  const inSong = live.mode === 'song' && Boolean(live.song);
+  const cycleSteps = inSong ? live.song.totalSteps : STEP_COUNT;
+  const total = cycleSteps * stepDur;
+  const frac = clamp((now - head.when) / stepDur, 0, 1);
+  const elapsed = clamp((head.g + frac) * stepDur, 0, total);
+  const percent = total > 0 ? clamp((elapsed / total) * 100, 0, 100) : 0;
+
+  const timeText = `${formatTime(elapsed)} / ${formatTime(total)}`;
+  if (timeText !== live.timeText) {
+    live.timeText = timeText;
+    dom.songTime.textContent = timeText;
+  }
+  const width = `${percent.toFixed(1)}%`;
+  if (width !== live.progressWidth) {
+    live.progressWidth = width;
+    dom.songProgressBar.style.width = width;
+    dom.songProgress.setAttribute('aria-valuenow', String(Math.round(percent)));
+  }
+
+  let badge = 'S';
+  let part = 'Smyčka · 16 kroků';
+  if (inSong) {
+    const barIndex = Math.min(live.song.totalBars - 1, Math.floor(head.g / STEP_COUNT));
+    const bar = live.song.bars[barIndex];
+    badge = bar?.sectionLabel ?? '–';
+    part = `Část ${bar?.sectionLabel ?? '–'} · takt ${barIndex + 1}/${live.song.totalBars}`;
+  }
+  const sectionKey = `${badge}|${part}`;
+  if (sectionKey !== live.sectionKey) {
+    live.sectionKey = sectionKey;
+    dom.sectionBadge.textContent = badge;
+    dom.songPart.textContent = part;
+  }
+  updateMediaSessionPosition(elapsed, total);
 }
 
 function frame() {
@@ -1048,6 +1265,7 @@ function startPlayback() {
     }
   })();
   if (!graph) return;
+  if (live.mode === 'song') buildLiveSong();
 
   const ctx = a.ctx;
   live.graph = graph;
@@ -1056,6 +1274,10 @@ function startPlayback() {
   live.nextStep = 0;
   live.uiStep = -1;
   live.nextStepTime = ctx.currentTime + 0.08;
+  live.progressWidth = '';
+  live.sectionKey = '';
+  live.timeText = '';
+  live.mediaTick = 0;
 
   setTransportUI();
   resizeScope();
@@ -1083,9 +1305,11 @@ function stopPlayback() {
 
   const graph = live.graph;
   live.graph = null;
+  live.song = null;
   live.queue = [];
   live.nextStep = 0;
   live.uiStep = -1;
+  live.mediaTick = 0;
 
   if (graph && audio) {
     const now = audio.ctx.currentTime;
@@ -1108,6 +1332,7 @@ function stopPlayback() {
   setPlayhead(null);
   setTransportUI();
   drawScopeIdle();
+  updateModeUI();
 }
 
 function togglePlayback() {
@@ -1240,33 +1465,74 @@ async function handleImportFile(file) {
   }
 }
 
-async function handleWavExport() {
+function openWavDialog() {
+  if (wavBusy) return;
+  const { bars, seconds } = songDurationForDisplay();
+  dom.wavLoopInfo.textContent = `16 kroků + dozvuk · ${formatTime(STEP_COUNT * stepSeconds(state.pattern.bpm) + 2.6)}`;
+  dom.wavSongInfo.textContent = `${bars} taktů · ${formatTime(seconds)} · celá aranžovaná skladba`;
+  dom.wavStatus.textContent = '';
+  dom.wavStatus.classList.remove('is-error');
+  if (typeof dom.wavDialog.showModal === 'function') dom.wavDialog.showModal();
+  else dom.wavDialog.setAttribute('open', '');
+}
+
+function closeWavDialog() {
+  if (typeof dom.wavDialog.close === 'function') dom.wavDialog.close();
+  else dom.wavDialog.removeAttribute('open');
+}
+
+async function handleWavExport(mode = 'loop') {
   if (wavBusy) return;
   wavBusy = true;
   const originalLabel = dom.wavLabel.textContent;
   dom.btnWav.disabled = true;
   dom.btnWav.classList.add('is-busy');
+  dom.btnWav.setAttribute('aria-busy', 'true');
   dom.wavLabel.textContent = 'Render…';
+  dom.wavLoop.disabled = true;
+  dom.wavSong.disabled = true;
+  dom.wavDialog.classList.add('is-busy');
+  dom.wavStatus.classList.remove('is-error');
+  dom.wavStatus.textContent =
+    mode === 'song' ? 'Renderuji celou skladbu… může to trvat pár sekund.' : 'Renderuji krátkou smyčku…';
 
   try {
     // Opsaný stav – uživatel může během renderu dál klikat a měnit pattern.
     const snapshot = patternSnapshot();
     const audition = { mute: new Set(state.mute), solo: new Set(state.solo) };
     const volume = state.volume;
-    // Necháme prohlížeč překreslit label „Render…“, než začne výpočet.
+    // Necháme prohlížeč překreslit hlášku „Renderuji…“, než začne výpočet.
     await new Promise((resolve) => window.setTimeout(resolve, 40));
-    const { blob, duration, sampleRate } = await renderPatternToWav(snapshot, audition, volume);
-    downloadBlob(blob, `tiny-synth-${slugify(snapshot.name)}-${snapshot.bpm}bpm.wav`);
-    const seconds = duration.toFixed(1).replace('.', ',');
-    showToast(`WAV je stažený · ${seconds} s · ${(sampleRate / 1000).toFixed(1).replace('.', ',')} kHz stereo`, 'ok');
+    const khz = (sampleRate) => (sampleRate / 1000).toFixed(1).replace('.', ',');
+
+    if (mode === 'song') {
+      const arrangement = currentSongPlan();
+      const { blob, duration, sampleRate } = await renderSongToWav(snapshot, arrangement, audition, volume);
+      downloadBlob(blob, `tiny-synth-${slugify(snapshot.name)}-skladba-${snapshot.bpm}bpm.wav`);
+      closeWavDialog();
+      showToast(`WAV celé skladby je stažený · ${formatTime(duration)} · ${khz(sampleRate)} kHz stereo`, 'ok');
+    } else {
+      const { blob, duration, sampleRate } = await renderPatternToWav(snapshot, audition, volume);
+      downloadBlob(blob, `tiny-synth-${slugify(snapshot.name)}-${snapshot.bpm}bpm.wav`);
+      closeWavDialog();
+      const seconds = duration.toFixed(1).replace('.', ',');
+      showToast(`WAV smyčky je stažený · ${seconds} s · ${khz(sampleRate)} kHz stereo`, 'ok');
+    }
   } catch (error) {
     console.error('Render WAV selhal:', error);
-    showToast(`WAV se nepodařilo vyrenderovat: ${error.message || 'zkus to prosím znovu.'}`, 'error');
+    const message = `WAV se nepodařilo vyrenderovat: ${error.message || 'zkus to prosím znovu.'}`;
+    dom.wavStatus.textContent = message;
+    dom.wavStatus.classList.add('is-error');
+    showToast(message, 'error');
   } finally {
     wavBusy = false;
     dom.btnWav.disabled = false;
     dom.btnWav.classList.remove('is-busy');
+    dom.btnWav.removeAttribute('aria-busy');
     dom.wavLabel.textContent = originalLabel;
+    dom.wavLoop.disabled = false;
+    dom.wavSong.disabled = false;
+    dom.wavDialog.classList.remove('is-busy');
   }
 }
 
@@ -1431,6 +1697,7 @@ function isTypingTarget(target) {
 function onKeyDown(event) {
   // V otevřeném dialogu má přednost formulář a nativní Escape.
   if (dom.bankDialog.open) return;
+  if (dom.wavDialog.open) return;
   if (dom.libraryDialog.open) {
     if (event.code === 'Space' || event.key === ' ') {
       const target = event.target;
@@ -1481,7 +1748,19 @@ function bindEvents() {
       dom.fileImport.value = '';
     });
   });
-  dom.btnWav.addEventListener('click', handleWavExport);
+  dom.btnWav.addEventListener('click', openWavDialog);
+
+  // Dialog exportu WAV: krátká smyčka vs. celá skladba
+  dom.wavClose.addEventListener('click', closeWavDialog);
+  dom.wavDialog.addEventListener('click', (event) => {
+    if (event.target === dom.wavDialog) closeWavDialog();
+  });
+  dom.wavLoop.addEventListener('click', () => handleWavExport('loop'));
+  dom.wavSong.addEventListener('click', () => handleWavExport('song'));
+
+  // Režim přehrávání: celá skladba / 16kroková smyčka
+  dom.modeSong.addEventListener('click', () => setPlayMode('song'));
+  dom.modeLoop.addEventListener('click', () => setPlayMode('loop'));
 
   // Předvolby
   dom.presetTabs.addEventListener('click', (event) => {
@@ -1582,8 +1861,12 @@ function init() {
   syncTransportInputs();
   syncVolumeUI();
   updatePresetUI();
-  setTransportUI();
   bindEvents();
+  setupMediaSession();
+  updateModeUI();
+  setTransportUI();
+  registerServiceWorker();
+  setupInstallPrompt(dom.btnInstall);
   resizeScope();
   drawScopeIdle();
 }

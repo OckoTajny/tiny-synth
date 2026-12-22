@@ -11,6 +11,7 @@ import {
   clamp,
   noteToFreq,
 } from './patterns.js';
+import { applyBarOp, expandSong } from './arrangement.js';
 
 export const WAV_TAIL_SECONDS = 2.6;
 
@@ -693,11 +694,10 @@ export function scheduleStep(ctx, graph, pattern, step, when, stepDur, audition)
 /*  Offline render a WAV                                                   */
 /* ------------------------------------------------------------------ */
 
-/** Zakóduje AudioBuffer do 16bitového stereo WAV (PCM). */
-export function encodeWav(audioBuffer) {
-  const channels = Math.min(2, audioBuffer.numberOfChannels || 1);
-  const frames = audioBuffer.length;
-  const sampleRate = audioBuffer.sampleRate;
+/** Zakóduje stereo kanály (Float32Array) do 16bitového WAV (PCM). */
+function encodeWavChannels(left, right, sampleRate) {
+  const channels = 2;
+  const frames = left.length;
   const bytesPerSample = 2;
   const blockAlign = channels * bytesPerSample;
   const dataSize = frames * blockAlign;
@@ -722,8 +722,6 @@ export function encodeWav(audioBuffer) {
   writeText(36, 'data');
   view.setUint32(40, dataSize, true);
 
-  const left = audioBuffer.getChannelData(0);
-  const right = channels > 1 ? audioBuffer.getChannelData(1) : left;
   const clampSample = (value) => Math.max(-1, Math.min(1, value));
 
   let offset = 44;
@@ -732,13 +730,18 @@ export function encodeWav(audioBuffer) {
     const r = clampSample(right[i]);
     view.setInt16(offset, l < 0 ? l * 0x8000 : l * 0x7fff, true);
     offset += 2;
-    if (channels > 1) {
-      view.setInt16(offset, r < 0 ? r * 0x8000 : r * 0x7fff, true);
-      offset += 2;
-    }
+    view.setInt16(offset, r < 0 ? r * 0x8000 : r * 0x7fff, true);
+    offset += 2;
   }
 
   return new Blob([buffer], { type: 'audio/wav' });
+}
+
+/** Zakóduje AudioBuffer do 16bitového stereo WAV (PCM). */
+export function encodeWav(audioBuffer) {
+  const left = audioBuffer.getChannelData(0);
+  const right = audioBuffer.numberOfChannels > 1 ? audioBuffer.getChannelData(1) : left;
+  return encodeWavChannels(left, right, audioBuffer.sampleRate);
 }
 
 /**
@@ -775,5 +778,99 @@ export async function renderPatternToWav(pattern, audition, volume = DEFAULT_VOL
     blob: encodeWav(rendered),
     duration: total,
     sampleRate,
+  };
+}
+
+// Dozvuk a echo jednoho taktu se musí vejít do tohoto okna, aby šly takty skládat za sebe.
+const SONG_BAR_TAIL_SECONDS = 2.8;
+
+/** Vykreslí jeden takt (16 kroků + dozvuk) offline. */
+async function renderBarVariant(OfflineCtor, pattern, op, audition, volume, sampleRate) {
+  const stepDur = stepSeconds(pattern.bpm);
+  const barDur = stepDur * STEP_COUNT;
+  const total = barDur + SONG_BAR_TAIL_SECONDS;
+  const frames = Math.ceil(total * sampleRate);
+
+  const offline = new OfflineCtor(2, frames, sampleRate);
+  const graph = createMixGraph(offline, { bpm: pattern.bpm, volume });
+  const tracks = applyBarOp(pattern, op);
+
+  for (let step = 0; step < STEP_COUNT; step += 1) {
+    const when = step * stepDur + swingOffset(step, stepDur, pattern.swing);
+    scheduleStep(offline, graph, { tracks }, step, when, stepDur, audition);
+  }
+
+  // Dozvuk na konci taktu plynule utlumíme, aby při vrstvení taktů nic neluplo.
+  const fadeStart = Math.max(0, total - 0.35);
+  graph.gate.gain.setValueAtTime(1, fadeStart);
+  graph.gate.gain.linearRampToValueAtTime(0, total - 0.02);
+
+  return offline.startRendering();
+}
+
+/**
+ * Vykreslí celou aranžovanou skladbu (všechny části a takty) offline do WAV.
+ * Délka souboru přesně odpovídá délce skladby při jejím BPM (aspoň 3 minuty) –
+ * na konci je jen krátké plynulé doznění, žádné ticho navíc.
+ * Respektuje mute/solo i aktuální hlasitost.
+ *
+ * Aby byl render rychlý, každá použitá variace taktu se vykreslí jen jednou
+ * (s dozvukem přes okraj) a do výsledku se pak vrství na správná místa.
+ */
+export async function renderSongToWav(pattern, arrangement, audition, volume = DEFAULT_VOLUME) {
+  const OfflineCtor = window.OfflineAudioContext || window.webkitOfflineAudioContext;
+  if (!OfflineCtor) {
+    throw new Error('Tento prohlížeč neumí offline render zvuku (OfflineAudioContext).');
+  }
+
+  const expanded = expandSong(pattern, arrangement);
+  const sampleRate = 44100;
+  const stepDur = stepSeconds(pattern.bpm);
+  const barDur = stepDur * STEP_COUNT;
+  const total = expanded.totalBars * barDur;
+  const frames = Math.ceil(total * sampleRate);
+
+  // 1. Vykreslit každou použitou variaci taktu jednou.
+  const variants = new Map();
+  for (const bar of expanded.bars) {
+    if (!variants.has(bar.op)) {
+      variants.set(bar.op, await renderBarVariant(OfflineCtor, pattern, bar.op, audition, volume, sampleRate));
+    }
+  }
+
+  // 2. Poskládat skladbu: takt za taktem, dozvuk se přelévá do dalších taktů.
+  const left = new Float32Array(frames);
+  const right = new Float32Array(frames);
+  for (let barIndex = 0; barIndex < expanded.bars.length; barIndex += 1) {
+    const buffer = variants.get(expanded.bars[barIndex].op);
+    const channelL = buffer.getChannelData(0);
+    const channelR = buffer.numberOfChannels > 1 ? buffer.getChannelData(1) : channelL;
+    const offset = Math.round(barIndex * barDur * sampleRate);
+    const limit = Math.min(buffer.length, frames - offset);
+    for (let i = 0; i < limit; i += 1) {
+      left[offset + i] += channelL[i];
+      right[offset + i] += channelR[i];
+    }
+  }
+
+  // 3. Plynulé doznění posledních 0,35 s a měkký strop proti přetečení.
+  const fadeFrames = Math.min(frames, Math.round(0.35 * sampleRate));
+  for (let i = 0; i < fadeFrames; i += 1) {
+    const gain = i / fadeFrames;
+    const index = frames - fadeFrames + i;
+    left[index] *= gain;
+    right[index] *= gain;
+  }
+  for (let i = 0; i < frames; i += 1) {
+    left[i] = clamp(left[i], -0.97, 0.97);
+    right[i] = clamp(right[i], -0.97, 0.97);
+  }
+
+  return {
+    blob: encodeWavChannels(left, right, sampleRate),
+    duration: total,
+    sampleRate,
+    bars: expanded.totalBars,
+    variants: variants.size,
   };
 }
